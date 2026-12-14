@@ -1,0 +1,142 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Escouade Aube — Dawn Squad Tactics</title>
+<style>body{margin:0;background:#141b2a;font-family:Georgia,serif;color:#fff;text-align:center}h1{margin:8px;font-size:26px}
+button{background:#e9a13b;border:0;border-radius:8px;padding:9px 18px;margin:5px;font-weight:bold;cursor:pointer}
+#wrap{width:1100px;margin:auto}canvas{border-radius:14px;box-shadow:0 10px 40px #0008}</style></head><body>
+<div id="wrap"><h1>⚔️ Escouade Aube — Dawn Squad Tactics</h1>
+<canvas id="c" width="1100" height="620"></canvas>
+<div><button id="end">End Turn ⏭</button><button id="reset">New Battle</button>
+<span>Click a hero → blue tiles = move · red ring = attack range · Cleric clicks ally to heal · Forest = cover, Hill = +range</span></div></div>
+<script id="logic">
+// Pure tactics logic (unit-tested under Node).
+const W=9,H=7;
+const TERRAIN={'.':{name:'Plain',cost:1},'F':{name:'Forest',cost:2,cover:3},'H':{name:'Hill',cost:2,range:1},'~':{name:'River',cost:99}};
+const MAP=["..F...H..",".F..~~..F","...F~~.H.",".H....F..","..F.H....","F...~~.F.","..H..~~.."];
+function key(x,y){return x+','+y}
+function reachable(units,u){ // Dijkstra over terrain costs, blocked by units/river
+  const occ=new Set(units.filter(o=>o.hp>0&&o!==u).map(o=>key(o.x,o.y)));
+  const dist={[key(u.x,u.y)]:0},q=[[0,u.x,u.y]];
+  while(q.length){q.sort((a,b)=>a[0]-b[0]);const[d,cx,cy]=q.shift();
+    for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=cx+dx,ny=cy+dy;
+      if(nx<0||ny<0||nx>=W||ny>=H||occ.has(key(nx,ny)))continue;
+      const nd=d+TERRAIN[MAP[ny][nx]].cost;
+      if(nd<=u.move&&nd<(dist[key(nx,ny)]??99)){dist[key(nx,ny)]=nd;q.push([nd,nx,ny]);}}}
+  delete dist[key(u.x,u.y)];return dist;}
+function effRange(u){return u.range+(TERRAIN[MAP[u.y][u.x]].range||0)}
+function damage(atk,def){const cover=TERRAIN[MAP[def.y][def.x]].cover||0;
+  return Math.max(1,atk.atk-cover-(def.armor||0));}
+function aiPlan(units,u){ // move toward nearest hero, attack if in range after move
+  const heroes=units.filter(o=>o.side==='hero'&&o.hp>0);
+  if(!heroes.length)return null;
+  const reach=reachable(units,u);let best={x:u.x,y:u.y,score:1e9,target:null};
+  for(const k of [key(u.x,u.y),...Object.keys(reach)]){const[cx,cy]=k.split(',').map(Number);
+    for(const h of heroes){const d=Math.abs(h.x-cx)+Math.abs(h.y-cy);
+      const rng=u.range+(TERRAIN[MAP[cy][cx]].range||0);
+      const score=d*10+(d<=rng?-100:0)+h.hp*0.1;
+      if(score<best.score)best={x:cx,y:cy,score,target:d<=rng?h:null};}}
+  return best;}
+if(typeof module!=="undefined")module.exports={W,H,MAP,TERRAIN,reachable,effRange,damage,aiPlan};
+</script>
+<script>
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const demo=new URLSearchParams(location.search).has('demo');
+const TILE=76,OX=26,OY=64;
+let units,sel=null,turn=1,phase='hero',log=[],banner='';
+function mk(name,cls,side,px,py,hp,atk,range,move,icon,col,armor=0){
+ return{name,cls,side,x:px,y:py,hp,maxhp:hp,atk,range,move,icon,col,armor,acted:false,moved:false,init:Math.random()};}
+function reset(){units=[
+ mk('Aria','Archer','hero',1,3,20,8,3,3,'🏹','#57cc6a'),
+ mk('Bram','Knight','hero',2,2,34,10,1,3,'🛡️','#4a90d9',2),
+ mk('Cleo','Mage','hero',1,4,17,11,2,3,'🔮','#b07fe8'),
+ mk('Dain','Cleric','hero',0,3,22,6,2,3,'✨','#f2d16b'),
+ mk('Gob','Goblin','enemy',7,1,13,5,1,4,'👺','#e0655a'),
+ mk('Snag','Goblin Archer','enemy',8,3,12,5,3,3,'🎯','#e0655a'),
+ mk('Ogg','Ogre','enemy',7,4,30,9,1,2,'👹','#c94f3d',1),
+ mk('Vex','Shaman','enemy',8,5,15,7,2,3,'🪄','#e08a3c'),
+ mk('Pip','Goblin','enemy',6,6,13,5,1,4,'👺','#e0655a')];
+ turn=1;phase='hero';banner='';log=['Dawn breaks. Defeat the raiders!','Forest = cover (-3 dmg), Hill = +1 range.'];
+ sel=demo?units[0]:null; if(demo){units[4].hp=8;units[1].hp=24;turn=3;log.unshift('Aria wounded Gob for 6 (forest cover).');}}
+reset();
+function rr(a,b,w,h,r){x.beginPath();x.roundRect(a,b,w,h,r)}
+function draw(){
+ let g=x.createLinearGradient(0,0,0,620);g.addColorStop(0,'#2b3a5e');g.addColorStop(.5,'#7a5a7e');g.addColorStop(1,'#2e4a3a');
+ x.fillStyle=g;x.fillRect(0,0,1100,620);
+ x.fillStyle='#0d1626dd';rr(14,10,1072,44,12);x.fill();x.fillStyle='#ffd700';x.font='bold 21px Georgia';
+ x.fillText(`⚔️ Turn ${turn} — ${phase==='hero'?'Your move':'Enemy phase'}`,30,39);
+ // turn order
+ let order=[...units].filter(u=>u.hp>0).sort((a,b)=>(a.side===b.side?b.init-a.init:a.side==='hero'?-1:1));
+ x.font='17px Georgia';x.fillStyle='#fff';x.fillText('Order: '+order.map(u=>u.icon+u.name).join('  ›  '),300,39);
+ const reach=sel&&phase==='hero'&&!sel.moved?reachable(units,sel):{};
+ for(let gy=0;gy<H;gy++)for(let gx=0;gx<W;gx++){const t=MAP[gy][gx],px=OX+gx*TILE,py=OY+gy*TILE;
+   x.fillStyle=t==='~'?'#2e7daf':t==='F'?'#2f6b45':t==='H'?'#9a7d4f':((gx+gy)%2?'#5d8a52':'#67975a');
+   rr(px+2,py+2,TILE-4,TILE-4,9);x.fill();
+   if(reach[key(gx,gy)]!==undefined){x.fillStyle='#4ab3ff88';rr(px+2,py+2,TILE-4,TILE-4,9);x.fill();
+     x.fillStyle='#fff';x.font='bold 13px Georgia';x.fillText(reach[key(gx,gy)],px+8,py+18);}
+   x.font='24px Georgia';
+   if(t==='F')x.fillText('🌲',px+24,py+46); if(t==='H')x.fillText('⛰️',px+22,py+46); if(t==='~')x.fillText('〰️',px+22,py+46);
+ }
+ if(sel){const px=OX+sel.x*TILE,py=OY+sel.y*TILE;
+   x.strokeStyle='#ffd700';x.lineWidth=4;rr(px+3,py+3,TILE-6,TILE-6,10);x.stroke();
+   if(!sel.acted){x.strokeStyle='#e63946';x.lineWidth=3;x.setLineDash([7,6]);
+     x.beginPath();x.arc(px+TILE/2,py+TILE/2,effRange(sel)*TILE*.72,0,7);x.stroke();x.setLineDash([]);}}
+ units.filter(u=>u.hp>0).forEach(u=>{const px=OX+u.x*TILE,py=OY+u.y*TILE;
+   x.fillStyle=u.side==='hero'?'#1d4a7a':'#7a2a22';x.beginPath();x.arc(px+TILE/2,py+TILE/2-4,27,0,7);x.fill();
+   x.strokeStyle=u.acted&&u.side==='hero'?'#888':u.col;x.lineWidth=3.5;x.stroke();
+   x.font='30px Georgia';x.textAlign='center';x.fillText(u.icon,px+TILE/2,py+TILE/2+7);x.textAlign='left';
+   x.fillStyle='#000a';rr(px+8,py+TILE-17,TILE-16,10,5);x.fill();
+   x.fillStyle=u.hp/u.maxhp>.45?'#57cc6a':'#e63946';rr(px+9,py+TILE-16,(TILE-18)*u.hp/u.maxhp,8,4);x.fill();
+   x.fillStyle='#fff';x.font='bold 11px Georgia';x.fillText(`${u.name} ${u.hp}`,px+10,py+15);});
+ // side panel
+ x.fillStyle='#0d1626e8';rr(728,64,356,532,14);x.fill();
+ x.fillStyle='#ffd700';x.font='bold 20px Georgia';x.fillText(sel?`${sel.icon} ${sel.name} — ${sel.cls}`:'Select a hero',748,96);
+ x.font='16px Georgia';x.fillStyle='#fff';
+ if(sel){const lines=[`HP ${sel.hp}/${sel.maxhp}   ATK ${sel.atk}   Range ${effRange(sel)} (base ${sel.range})`,
+   `Move ${sel.move}   Armor ${sel.armor}   Terrain: ${TERRAIN[MAP[sel.y][sel.x]].name}`,
+   sel.cls==='Cleric'?'Ability: click a wounded ally in range to heal 8.':
+   sel.cls==='Mage'?'Ability: splash — neighbours take 3.':
+   sel.cls==='Archer'?'Ability: longbow, range 3 (+1 on hill).':'Ability: armor 2, holds the line.',
+   `Moved: ${sel.moved?'yes':'no'} · Acted: ${sel.acted?'yes':'no'}`];
+   lines.forEach((l,i)=>x.fillText(l,748,126+i*25));}
+ x.fillStyle='#ffd700';x.font='bold 18px Georgia';x.fillText('📜 Battle log',748,268);
+ x.font='15px Georgia';x.fillStyle='#dfe9f5';
+ log.slice(0,9).forEach((l,i)=>x.fillText(l.slice(0,44),748,296+i*23));
+ const heroes=units.filter(u=>u.side==='hero'&&u.hp>0).length,enemies=units.filter(u=>u.side==='enemy'&&u.hp>0).length;
+ x.fillStyle='#ffd700';x.font='bold 18px Georgia';x.fillText(`Heroes ${heroes}/4 · Raiders ${enemies}/5`,748,540);
+ x.font='15px Georgia';x.fillStyle='#cfe0ef';x.fillText('Win: defeat all raiders. Lose: squad falls.',748,566);
+ if(banner){x.fillStyle='#0d1626cc';x.fillRect(0,0,1100,620);x.fillStyle='#ffd700';x.font='bold 54px Georgia';
+   x.textAlign='center';x.fillText(banner,550,300);x.fillStyle='#fff';x.font='24px Georgia';
+   x.fillText(`Finished on turn ${turn} — New Battle to play again`,550,348);x.textAlign='left';}
+}
+function checkEnd(){if(!units.some(u=>u.side==='enemy'&&u.hp>0))banner='🏆 Victory at dawn!';
+ if(!units.some(u=>u.side==='hero'&&u.hp>0))banner='💀 The squad has fallen';}
+function attack(a,d){const dmg=damage(a,d);d.hp-=dmg;a.acted=true;
+ log.unshift(`${a.name} hits ${d.name} for ${dmg}${TERRAIN[MAP[d.y][d.x]].cover?' (cover)':''}.`);
+ if(a.cls==='Mage')units.filter(u=>u.side!==a.side&&u.hp>0&&u!==d&&Math.abs(u.x-d.x)+Math.abs(u.y-d.y)===1)
+   .forEach(u=>{u.hp-=3;log.unshift(`Splash: ${u.name} takes 3.`);});
+ if(d.hp<=0)log.unshift(`${d.name} is defeated!`);checkEnd();}
+cv.addEventListener('click',e=>{if(phase!=='hero'||banner)return;
+ const r=cv.getBoundingClientRect(),gx=Math.floor((e.clientX-r.left-OX)/TILE),gy=Math.floor((e.clientY-r.top-OY)/TILE);
+ if(gx<0||gy<0||gx>=W||gy>=H)return;
+ const clicked=units.find(u=>u.hp>0&&u.x===gx&&u.y===gy);
+ if(clicked&&clicked.side==='hero'&&(!sel||clicked===sel||sel.cls!=='Cleric')){sel=clicked;draw();return;}
+ if(!sel)return;
+ if(clicked&&Math.abs(clicked.x-sel.x)+Math.abs(clicked.y-sel.y)<=effRange(sel)&&!sel.acted){
+   if(clicked.side==='enemy')attack(sel,clicked);
+   else if(sel.cls==='Cleric'&&clicked!==sel){clicked.hp=Math.min(clicked.maxhp,clicked.hp+8);sel.acted=true;
+     log.unshift(`${sel.name} heals ${clicked.name} for 8.`);}
+   draw();return;}
+ if(!sel.moved&&reachable(units,sel)[key(gx,gy)]!==undefined){sel.x=gx;sel.y=gy;sel.moved=true;
+   log.unshift(`${sel.name} moves to ${TERRAIN[MAP[gy][gx]].name}.`);}
+ draw();});
+function enemyPhase(){phase='enemy';sel=null;draw();let i=0;
+ const foes=units.filter(u=>u.side==='enemy'&&u.hp>0);
+ const step=()=>{if(banner)return draw();
+   if(i>=foes.length){turn++;phase='hero';units.forEach(u=>{u.acted=false;u.moved=false;});
+     log.unshift(`— Turn ${turn}: your move —`);draw();return;}
+   const u=foes[i++];if(u.hp>0){const plan=aiPlan(units,u);
+     if(plan){u.x=plan.x;u.y=plan.y;if(plan.target)attack(u,plan.target);}}
+   draw();setTimeout(step,650);};
+ setTimeout(step,500);}
+document.getElementById('end').onclick=()=>{if(phase==='hero'&&!banner)enemyPhase();};
+document.getElementById('reset').onclick=()=>{reset();draw();};
+draw();
+</script></body></html>
